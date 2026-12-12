@@ -15,8 +15,8 @@ A generic, multi-user and couples notebook-styled habit tracker, private journal
 - **Solo or Couples Mode**
   - **Solo:** Clean single-person notebook with no partner clutter.
   - **Paired Couple:** Tap **Pair Partner** in the top bar to share or enter an 8-character **Invite Code** (`link_partner()`). Automatically unlocks two-person tabs, **Partner Kudos / Upvotes** (`👏`, `🔥`, `💛`), **Pencil-Stamp Reactions** (`★`, `♡`, `🙌`), **Co-op Habits** (`♥` + Joint Streak), **Slip a Note**, and the shared **Us Jar**.
-- **Strict Multi-Tenant Privacy (Postgres RLS)**
-  - `daily_reflections` and private `big_moments` are strictly restricted to `user_id = auth.uid()`.
+- **Strict Multi-Tenant Privacy & Zero-Knowledge E2EE**
+  - `daily_reflections` and private `big_moments` are restricted to `user_id = auth.uid()` via Postgres RLS **and** encrypted client-side (`PBKDF2-SHA256` 150k iterations + `AES-GCM-256` via Web Crypto API) before leaving the browser—so even the Supabase project admin sees only unreadable `enc:v1:...` ciphertext.
   - Linked partners can view each other's habit grids and stats, and see only aggregate reflection/jar counts via `get_partner_private_counts(target_uid)`.
 - **All Notebook & PWA Features**
   - Optimistic UI, `localStorage` cache, and offline write queue (`Saved` / `Syncing…` / `Offline — N queued`).
@@ -38,4 +38,5 @@ A generic, multi-user and couples notebook-styled habit tracker, private journal
 | `apple-touch-icon.png` | 180×180 Home Screen icon. |
 | `manifest.webmanifest` | Standalone PWA manifest. |
 | `supabase/migrations/001_multi_tenant.sql` | Multi-tenant schema (`profiles`, `habits`, `habit_entries`, `daily_reflections`, `big_moments`, `partner_reactions`, `partner_kudos`, `shortcut_tokens`), pairing RPCs, and strict RLS. |
+| `supabase/migrations/002_private_e2ee.sql` | Adds `e2ee_salt` on `profiles` and `mood_enc` on `daily_reflections` for client-side zero-knowledge encryption. |
 | `supabase/functions/shortcut-tick/index.ts` | Edge Function for iOS Shortcuts habit logging. |
