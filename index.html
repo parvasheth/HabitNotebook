@@ -771,7 +771,8 @@ async function restoreE2eeKey(uid){
   } catch(e){ return null; }
 }
 async function encryptText(plain){
-  if (!e2eeKey || !plain) return plain || "";
+  if (!plain) return "";
+  if (!e2eeKey) throw new Error("Private journal is locked — unlock with your password first.");
   var iv = new Uint8Array(12); crypto.getRandomValues(iv);
   var ct = await crypto.subtle.encrypt({ name:"AES-GCM", iv:iv }, e2eeKey, new TextEncoder().encode(plain));
   return "enc:v1:" + b64FromBytes(iv) + ":" + b64FromBytes(new Uint8Array(ct));
@@ -919,9 +920,10 @@ function fetchSupabaseState(){
     counts[activeUserId] = res[6].data || { reflection_count:0, jar_count:0, unread_slipped_count:0 };
     if (partner) counts[partner.id] = res[7].data || { reflection_count:0, jar_count:0, unread_slipped_count:0 };
 
-    e2eeLocked = false;
+    e2eeLocked = !e2eeKey;
     var reflections = await Promise.all(res[2].data.map(async function(r){
-      var decBody = await decryptText(r.body || "");
+      var rawBody = r.body || "";
+      var decBody = await decryptText(rawBody);
       if (decBody === null){ e2eeLocked = true; decBody = ""; }
       var mood = r.mood_score || null;
       if (r.mood_enc){
@@ -929,12 +931,25 @@ function fetchSupabaseState(){
         if (decMood === null) e2eeLocked = true;
         else if (decMood) mood = +decMood;
       }
+      if (e2eeKey && ((rawBody && rawBody.indexOf("enc:v1:") !== 0) || (r.mood_score && !r.mood_enc))){
+        Promise.all([encryptText(decBody), mood ? encryptText(String(mood)) : Promise.resolve(null)]).then(function(enc){
+          sb.from("daily_reflections").upsert({
+            user_id:r.user_id, date:r.date, body:enc[0], mood_score:null, mood_enc:enc[1], updated_at:new Date().toISOString()
+          }, { onConflict:"user_id,date" });
+        });
+      }
       return { userId:r.user_id, date:r.date, body:decBody, moodScore:mood };
     }));
 
     var moments = await Promise.all(res[3].data.map(async function(r){
-      var decBody = await decryptText(r.body || "");
+      var rawBody = r.body || "";
+      var decBody = await decryptText(rawBody);
       if (decBody === null){ e2eeLocked = true; decBody = "[Encrypted — unlock to read]"; }
+      if (e2eeKey && r.scope !== "us" && r.user_id === activeUserId && r.sender_id === activeUserId && rawBody && rawBody.indexOf("enc:v1:") !== 0){
+        encryptText(decBody).then(function(encB){
+          sb.from("big_moments").update({ body: encB }).eq("id", r.id);
+        });
+      }
       return { id:r.id, userId:r.user_id, senderId:r.sender_id, body:decBody, momentDate:r.moment_date, scope:r.scope||"private", isUnread:!!r.is_unread, tags:Array.isArray(r.tags)?r.tags:[] };
     }));
 
@@ -1420,6 +1435,13 @@ function renderJar(){
   var jarName = isUs ? "the Us jar" : profileName(viewUserId)+"'s jar";
   $("jarCount").textContent = totalCount===0 ? jarName+" is empty" : totalCount+(totalCount===1?" chit":" chits")+" in "+jarName;
 
+  if (ownTab && !isUs && e2eeLocked){
+    $("pickChit").hidden=true; $("jarOwn").hidden=true; $("jarPrivate").hidden=false;
+    $("jarPrivateSummary").innerHTML='<strong>🔒 Private Jar Locked</strong><p class="dim" style="margin:6px 0 0">Unlock your Private Journal above with your password to view or add private jar chits.</p>';
+    $("slipNoteForm").hidden=true;
+    return;
+  }
+  $("slipNoteForm").hidden=false;
   if (!ownTab && !isUs){
     $("pickChit").hidden=true; $("jarOwn").hidden=true; $("jarPrivate").hidden=false;
     $("jarPrivateSummary").innerHTML='<strong>'+esc(profileName(viewUserId))+'\'s jar chits are private</strong><p class="dim" style="margin:6px 0 0">'+totalCount+(totalCount===1?' big moment':' big moments')+' collected in the jar.</p>';
