@@ -717,12 +717,12 @@ function profileName(uidKey){
 }
 
 /* ---------- Cache & Offline Queue ---------- */
-var QUEUE_KEY = "hn_queue_v1";
+function queueKeyFor(u){ return "hn_queue_v1_" + (u || "anon"); }
 function cacheKeyFor(u){ return "hn_cache_v1_" + (u || "anon"); }
 function readCache(u){ try { var r = localStorage.getItem(cacheKeyFor(u)); return r ? JSON.parse(r) : null; } catch(e){ return null; } }
 function writeCache(u, st){ try { localStorage.setItem(cacheKeyFor(u), JSON.stringify(st)); } catch(e){} }
-function readQueue(){ try { var r = localStorage.getItem(QUEUE_KEY); return r ? JSON.parse(r) : []; } catch(e){ return []; } }
-function writeQueue(q){ try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch(e){} }
+function readQueue(){ if(!activeUserId) return []; try { var r = localStorage.getItem(queueKeyFor(activeUserId)); return r ? JSON.parse(r) : []; } catch(e){ return []; } }
+function writeQueue(q){ if(!activeUserId) return; try { localStorage.setItem(queueKeyFor(activeUserId), JSON.stringify(q)); } catch(e){} }
 
 var isFlushing = false, syncStateMode = "saved";
 var e2eeKey = null, coupleKey = null, ecdhPrivKey = null, e2eeLocked = false, pendingAuthPassword = null;
@@ -1839,23 +1839,53 @@ function startRealtime(){
 }
 function stopRealtime(){ if(realtimeChannel){sb.removeChannel(realtimeChannel);realtimeChannel=null;} }
 
-function enterApp(session){
+async function enterApp(session){
   var uidNow = session && session.user ? session.user.id : null;
   if (!uidNow) return;
+  if (activeUserId === uidNow) return;
+
+  /* Verify session against server so deleted/stale JWTs never show old cached data */
+  try {
+    var userCheck = await sb.auth.getUser();
+    if (userCheck.error || !userCheck.data || !userCheck.data.user || userCheck.data.user.id !== uidNow){
+      try { localStorage.removeItem(cacheKeyFor(uidNow)); localStorage.removeItem(queueKeyFor(uidNow)); } catch(e){}
+      await sb.auth.signOut();
+      showAuthGate();
+      return;
+    }
+  } catch(e){ /* offline — allow cached render below */ }
+
+  activeUserId = uidNow; viewUserId = uidNow;
+  state = emptyState();
+  editingId = null; confirmingDelete = false; reflectionDrafts = {};
+  pickedMomentId = null; confirmingDeleteMomentId = null; showAllChits = false;
+  jarScope = "private"; jarFilterTag = ""; openStampKey = null;
+
   $("authGate").hidden = true; $("appMain").hidden = false; $("authBar").hidden = false;
   $("authUserLabel").textContent = "Signed in as " + (session.user.email || "");
-  if (activeUserId === uidNow) return;
-  activeUserId = uidNow; viewUserId = uidNow;
 
   var cached = readCache(activeUserId);
-  if (cached){ state = cached; renderAll(); }
+  if (cached && cached.myProfile && cached.myProfile.id === activeUserId){
+    state = cached;
+    renderAll();
+  }
   updateSyncUI();
 
   flushQueue().then(function(){ return fetchSupabaseState(); }).then(function(loaded){
+    if (activeUserId !== uidNow) return;
+    if (!loaded.myProfile){
+      sb.auth.signOut().then(showAuthGate);
+      return;
+    }
     state = loaded; writeCache(activeUserId, state); renderAll(); startRealtime();
   }).catch(function(err){ console.error("Load error:", err); });
 }
-function showAuthGate(){ activeUserId=null; viewUserId=null; stopRealtime(); $("appMain").hidden=true; $("authGate").hidden=false; }
+function showAuthGate(){
+  activeUserId=null; viewUserId=null; state=emptyState();
+  e2eeKey=null; coupleKey=null; ecdhPrivKey=null; e2eeLocked=false;
+  editingId=null; reflectionDrafts={}; pickedMomentId=null; jarScope="private"; openStampKey=null;
+  stopRealtime(); $("appMain").hidden=true; $("authGate").hidden=false;
+}
 
 $("tabSignIn").addEventListener("click", function(){
   authMode="signin"; $("tabSignIn").classList.add("active"); $("tabSignUp").classList.remove("active");
