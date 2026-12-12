@@ -311,6 +311,30 @@
 
   <div class="patterns no-print" id="patterns" aria-label="Pattern summary"></div>
 
+  <section class="no-print" aria-label="Add a habit" id="addBlock" style="margin-top:18px">
+    <details id="addDetails">
+      <summary class="btn btn-primary" id="addTitle" style="display:inline-flex;align-items:center;list-style:none;cursor:pointer">+ Add a habit</summary>
+      <div class="paper tape" style="margin-top:12px">
+        <form id="addForm">
+          <div class="row">
+            <div class="grow"><label class="lbl" for="newName">Habit</label>
+              <input class="field" id="newName" maxlength="60" placeholder="e.g. No screens after 9pm" /></div>
+            <div class="grow"><label class="lbl" for="newNote">What counts as done? (optional)</label>
+              <input class="field" id="newNote" maxlength="80" placeholder="What counts as done?" /></div>
+            <div><label class="lbl" for="newSince">Tracking since</label>
+              <input class="field" type="date" id="newSince" /></div>
+            <button class="btn btn-primary" type="submit">Add habit</button>
+          </div>
+          <p class="msg err" id="addError" hidden></p>
+        </form>
+        <details id="archivedBlock" hidden style="margin-top:16px">
+          <summary style="cursor:pointer" class="dim">Archived habits (<span id="archivedCount">0</span>)</summary>
+          <ul class="recent" id="archivedList"></ul>
+        </details>
+      </div>
+    </details>
+  </section>
+
   <div class="weekbar no-print">
     <button class="btn navbtn" id="prevWeek" aria-label="Previous week">‹</button>
     <div>
@@ -492,28 +516,6 @@
       </div>
       <div id="stats"></div>
       <div class="dim small" id="heatmapTooltip" style="margin-top:8px;min-height:20px"></div>
-    </div>
-  </section>
-
-  <section class="block no-print" aria-label="Add a habit" id="addBlock">
-    <h2 id="addTitle">Add a habit</h2>
-    <div class="paper tape">
-      <form id="addForm">
-        <div class="row">
-          <div class="grow"><label class="lbl" for="newName">Habit</label>
-            <input class="field" id="newName" maxlength="60" placeholder="e.g. No screens after 9pm" /></div>
-          <div class="grow"><label class="lbl" for="newNote">What counts as done? (optional)</label>
-            <input class="field" id="newNote" maxlength="80" placeholder="What counts as done?" /></div>
-          <div><label class="lbl" for="newSince">Tracking since</label>
-            <input class="field" type="date" id="newSince" /></div>
-          <button class="btn btn-primary" type="submit">Add habit</button>
-        </div>
-        <p class="msg err" id="addError" hidden></p>
-      </form>
-      <details id="archivedBlock" hidden style="margin-top:16px">
-        <summary style="cursor:pointer" class="dim">Archived habits (<span id="archivedCount">0</span>)</summary>
-        <ul class="recent" id="archivedList"></ul>
-      </details>
     </div>
   </section>
 
@@ -1407,7 +1409,8 @@ function renderAll(){
   renderTabs(); renderKudos(); renderPatterns(); renderGrid(); renderOnThisDay(); renderReflection();
   renderJar(); renderStats(); renderEdit(); renderArchived();
   $("addBlock").hidden = !isViewingSelf();
-  $("addTitle").textContent = "Add a habit";
+  $("addTitle").textContent = "+ Add a habit";
+  if (isViewingSelf() && habitsOf(viewUserId).length === 0) $("addDetails").open = true;
   $("openExportBtn").hidden = !isViewingSelf();
   $("openShortcutsBtn").hidden = !isViewingSelf();
 }
