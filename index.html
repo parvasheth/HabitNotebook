@@ -309,6 +309,16 @@
   <div class="tabs no-print" role="tablist" aria-label="Whose habits to show" id="personTabs" hidden></div>
   <div class="kudos-strip no-print" id="kudosStrip" hidden></div>
 
+  <div id="e2eeUnlockBox" class="no-print" hidden style="margin-top:16px;background:var(--today-bg);border:1.5px dashed var(--coral);border-radius:12px;padding:14px">
+    <strong>🔒 Notebook Locked</strong>
+    <p class="dim small" style="margin:4px 0 8px">Enter your password to decrypt your habits, reflections, and jar chits locally.</p>
+    <form id="e2eeUnlockForm" class="row">
+      <input class="field grow" id="e2eePassInput" type="password" placeholder="Your password / passphrase" required />
+      <button class="btn btn-primary btn-sm" type="submit">Unlock</button>
+    </form>
+    <p class="msg err" id="e2eeUnlockErr" hidden></p>
+  </div>
+
   <div class="patterns no-print" id="patterns" aria-label="Pattern summary"></div>
 
   <section class="no-print" aria-label="Add a habit" id="addBlock" style="margin-top:18px">
@@ -399,15 +409,6 @@
   <section class="block no-print" aria-label="Daily reflection">
     <h2>Daily reflection</h2>
     <div class="paper tape tape-butter">
-      <div id="e2eeUnlockBox" hidden style="margin-bottom:14px;background:var(--today-bg);border:1.5px dashed var(--coral);border-radius:10px;padding:12px">
-        <strong>🔒 Private Journal Locked</strong>
-        <p class="dim small" style="margin:4px 0 8px">Enter your password to decrypt your private reflections and jar chits locally.</p>
-        <form id="e2eeUnlockForm" class="row">
-          <input class="field grow" id="e2eePassInput" type="password" placeholder="Your password / passphrase" required />
-          <button class="btn btn-primary btn-sm" type="submit">Unlock</button>
-        </form>
-        <p class="msg err" id="e2eeUnlockErr" hidden></p>
-      </div>
       <div id="reflectionOwn">
         <div class="row" style="align-items:center">
           <button class="btn navbtn" id="prevDay" aria-label="Previous day's reflection">‹</button>
@@ -724,7 +725,7 @@ function readQueue(){ try { var r = localStorage.getItem(QUEUE_KEY); return r ? 
 function writeQueue(q){ try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch(e){} }
 
 var isFlushing = false, syncStateMode = "saved";
-var e2eeKey = null, e2eeLocked = false, pendingAuthPassword = null;
+var e2eeKey = null, coupleKey = null, ecdhPrivKey = null, e2eeLocked = false, pendingAuthPassword = null;
 
 function b64FromBytes(u8){
   var s = ""; for (var i=0; i<u8.length; i++) s += String.fromCharCode(u8[i]);
@@ -745,6 +746,32 @@ async function deriveE2eeKey(password, saltB64){
     ["encrypt","decrypt"]
   );
 }
+async function encryptWithKey(plain, keyObj, prefix){
+  if (!plain) return "";
+  if (!keyObj) throw new Error("Notebook is locked — unlock with your password first.");
+  var iv = new Uint8Array(12); crypto.getRandomValues(iv);
+  var ct = await crypto.subtle.encrypt({ name:"AES-GCM", iv:iv }, keyObj, new TextEncoder().encode(plain));
+  return prefix + b64FromBytes(iv) + ":" + b64FromBytes(new Uint8Array(ct));
+}
+async function encryptText(plain){ return encryptWithKey(plain, e2eeKey, "enc:v1:"); }
+async function encryptCoupleText(plain){
+  if (coupleKey) return encryptWithKey(plain, coupleKey, "enc:c1:");
+  return encryptText(plain);
+}
+async function decryptText(val){
+  if (!val) return "";
+  var isCouple = val.indexOf("enc:c1:") === 0;
+  var isPersonal = val.indexOf("enc:v1:") === 0;
+  if (!isCouple && !isPersonal) return val;
+  var keyObj = isCouple ? coupleKey : e2eeKey;
+  if (!keyObj) return null;
+  try {
+    var parts = val.split(":");
+    var iv = bytesFromB64(parts[2]), ct = bytesFromB64(parts[3]);
+    var buf = await crypto.subtle.decrypt({ name:"AES-GCM", iv:iv }, keyObj, ct);
+    return new TextDecoder().decode(buf);
+  } catch(e){ return null; }
+}
 async function ensureE2eeKey(password, myProfile){
   if (!password || !myProfile) return null;
   var salt = myProfile.e2eeSalt;
@@ -760,6 +787,26 @@ async function ensureE2eeKey(password, myProfile){
     var jwk = await crypto.subtle.exportKey("jwk", e2eeKey);
     sessionStorage.setItem("hn_e2ee_jwk_" + myProfile.id, JSON.stringify(jwk));
   } catch(e){}
+
+  /* Ensure ECDH P-256 keypair for couple sharing */
+  if (!myProfile.ecdhPublicJwk || !myProfile.ecdhPrivateEnc){
+    var kp = await crypto.subtle.generateKey({ name:"ECDH", namedCurve:"P-256" }, true, ["deriveKey"]);
+    var pubJwk = await crypto.subtle.exportKey("jwk", kp.publicKey);
+    var privJwk = await crypto.subtle.exportKey("jwk", kp.privateKey);
+    var privEnc = await encryptText(JSON.stringify(privJwk));
+    myProfile.ecdhPublicJwk = pubJwk;
+    myProfile.ecdhPrivateEnc = privEnc;
+    ecdhPrivKey = kp.privateKey;
+    await sb.from("profiles").update({ ecdh_public_jwk: pubJwk, ecdh_private_enc: privEnc }).eq("id", myProfile.id);
+    try { sessionStorage.setItem("hn_ecdh_jwk_" + myProfile.id, JSON.stringify(privJwk)); } catch(e){}
+  } else {
+    var privStr = await decryptText(myProfile.ecdhPrivateEnc);
+    if (privStr){
+      var pj = JSON.parse(privStr);
+      ecdhPrivKey = await crypto.subtle.importKey("jwk", pj, { name:"ECDH", namedCurve:"P-256" }, true, ["deriveKey"]);
+      try { sessionStorage.setItem("hn_ecdh_jwk_" + myProfile.id, privStr); } catch(e){}
+    }
+  }
   return e2eeKey;
 }
 async function restoreE2eeKey(uid){
@@ -767,25 +814,26 @@ async function restoreE2eeKey(uid){
     var raw = sessionStorage.getItem("hn_e2ee_jwk_" + uid);
     if (!raw) return null;
     e2eeKey = await crypto.subtle.importKey("jwk", JSON.parse(raw), { name:"AES-GCM", length:256 }, true, ["encrypt","decrypt"]);
+    var rawEcdh = sessionStorage.getItem("hn_ecdh_jwk_" + uid);
+    if (rawEcdh){
+      ecdhPrivKey = await crypto.subtle.importKey("jwk", JSON.parse(rawEcdh), { name:"ECDH", namedCurve:"P-256" }, true, ["deriveKey"]);
+    }
     return e2eeKey;
   } catch(e){ return null; }
 }
-async function encryptText(plain){
-  if (!plain) return "";
-  if (!e2eeKey) throw new Error("Private journal is locked — unlock with your password first.");
-  var iv = new Uint8Array(12); crypto.getRandomValues(iv);
-  var ct = await crypto.subtle.encrypt({ name:"AES-GCM", iv:iv }, e2eeKey, new TextEncoder().encode(plain));
-  return "enc:v1:" + b64FromBytes(iv) + ":" + b64FromBytes(new Uint8Array(ct));
-}
-async function decryptText(val){
-  if (!val || val.indexOf("enc:v1:") !== 0) return val || "";
-  if (!e2eeKey) return null;
+async function ensureCoupleKey(partner){
+  if (!partner || !partner.ecdhPublicJwk || !ecdhPrivKey){ coupleKey = null; return null; }
   try {
-    var parts = val.split(":");
-    var iv = bytesFromB64(parts[2]), ct = bytesFromB64(parts[3]);
-    var buf = await crypto.subtle.decrypt({ name:"AES-GCM", iv:iv }, e2eeKey, ct);
-    return new TextDecoder().decode(buf);
-  } catch(e){ return null; }
+    var partnerPub = await crypto.subtle.importKey("jwk", partner.ecdhPublicJwk, { name:"ECDH", namedCurve:"P-256" }, false, []);
+    coupleKey = await crypto.subtle.deriveKey(
+      { name:"ECDH", public:partnerPub },
+      ecdhPrivKey,
+      { name:"AES-GCM", length:256 },
+      true,
+      ["encrypt","decrypt"]
+    );
+    return coupleKey;
+  } catch(e){ coupleKey = null; return null; }
 }
 function updateSyncUI(){
   var q = readQueue(), dot = $("syncDot"), txt = $("syncText");
@@ -812,10 +860,15 @@ function executeOp(op){
   }
   if (op.type === "upsert_habit"){
     var h = op.habit;
-    return sb.from("habits").upsert({
-      id:h.id, user_id:h.userId, name:h.name, note:h.note||"", sort_order:h.sortOrder,
-      created_date:h.createdDate, archived_at:h.archivedAt||null, coop_key:h.coopKey||null
-    }, { onConflict:"id" });
+    return Promise.all([
+      encryptCoupleText(h.name),
+      encryptCoupleText(h.note || "")
+    ]).then(function(enc){
+      return sb.from("habits").upsert({
+        id:h.id, user_id:h.userId, name:enc[0], note:enc[1], sort_order:h.sortOrder,
+        created_date:h.createdDate, archived_at:h.archivedAt||null, coop_key:h.coopKey||null
+      }, { onConflict:"id" });
+    });
   }
   if (op.type === "delete_habit"){
     return sb.from("habits").delete().eq("id", op.id);
@@ -838,8 +891,8 @@ function executeOp(op){
   }
   if (op.type === "upsert_moment"){
     var m = op.moment;
-    var shouldEnc = e2eeKey && m.scope !== "us" && m.userId === activeUserId && m.senderId === activeUserId;
-    return (shouldEnc ? encryptText(m.body) : Promise.resolve(m.body)).then(function(encBody){
+    var isCoupleMoment = m.scope === "us" || m.userId !== m.senderId;
+    return (isCoupleMoment ? encryptCoupleText(m.body) : encryptText(m.body)).then(function(encBody){
       return sb.from("big_moments").upsert({
         id:m.id, user_id:m.userId, sender_id:m.senderId, body:encBody, moment_date:m.momentDate,
         scope:m.scope||"private", is_unread:!!m.isUnread, tags:m.tags||[]
@@ -887,12 +940,13 @@ window.addEventListener("online", function(){ flushQueue(); });
 document.addEventListener("visibilitychange", function(){ if (document.visibilityState === "visible") flushQueue(); });
 
 function fetchSupabaseState(){
-  return sb.from("profiles").select("id,email,display_name,partner_id,invite_code,e2ee_salt").then(async function(profRes){
+  return sb.from("profiles").select("id,email,display_name,partner_id,invite_code,e2ee_salt,ecdh_public_jwk,ecdh_private_enc").then(async function(profRes){
     if (profRes.error) throw profRes.error;
     var profs = profRes.data || [];
     var meRaw = profs.find(function(p){ return p.id === activeUserId; }) || null;
-    var me = meRaw ? { id:meRaw.id, email:meRaw.email, displayName:meRaw.display_name, partnerId:meRaw.partner_id, inviteCode:meRaw.invite_code, e2eeSalt:meRaw.e2ee_salt||null } : null;
-    var partner = (me && me.partnerId) ? (profs.find(function(p){ return p.id === me.partnerId; }) || null) : null;
+    var me = meRaw ? { id:meRaw.id, email:meRaw.email, displayName:meRaw.display_name, partnerId:meRaw.partner_id, inviteCode:meRaw.invite_code, e2eeSalt:meRaw.e2ee_salt||null, ecdhPublicJwk:meRaw.ecdh_public_jwk||null, ecdhPrivateEnc:meRaw.ecdh_private_enc||null } : null;
+    var pRaw = (me && me.partnerId) ? (profs.find(function(p){ return p.id === me.partnerId; }) || null) : null;
+    var partner = pRaw ? { id:pRaw.id, email:pRaw.email, displayName:pRaw.display_name, partnerId:pRaw.partner_id, ecdhPublicJwk:pRaw.ecdh_public_jwk||null } : null;
 
     if (!e2eeKey && me){
       if (pendingAuthPassword){
@@ -902,6 +956,14 @@ function fetchSupabaseState(){
         await restoreE2eeKey(activeUserId);
       }
     }
+    if (e2eeKey && me && !ecdhPrivKey && me.ecdhPrivateEnc){
+      var ps = await decryptText(me.ecdhPrivateEnc);
+      if (ps){
+        ecdhPrivKey = await crypto.subtle.importKey("jwk", JSON.parse(ps), { name:"ECDH", namedCurve:"P-256" }, true, ["deriveKey"]);
+        try { sessionStorage.setItem("hn_ecdh_jwk_" + me.id, ps); } catch(e){}
+      }
+    }
+    await ensureCoupleKey(partner);
 
     var reqs = [
       sb.from("habits").select("id,user_id,name,note,sort_order,created_date,archived_at,coop_key").order("sort_order", { ascending:true }),
@@ -921,6 +983,22 @@ function fetchSupabaseState(){
     if (partner) counts[partner.id] = res[7].data || { reflection_count:0, jar_count:0, unread_slipped_count:0 };
 
     e2eeLocked = !e2eeKey;
+    var habits = await Promise.all(res[0].data.map(async function(r){
+      var rawName = r.name || "", rawNote = r.note || "";
+      var decName = await decryptText(rawName);
+      var decNote = await decryptText(rawNote);
+      if (decName === null){ e2eeLocked = true; decName = "🔒 Locked habit"; }
+      if (decNote === null){ decNote = ""; }
+      var targetPrefix = coupleKey ? "enc:c1:" : "enc:v1:";
+      if (e2eeKey && r.user_id === activeUserId && decName !== "🔒 Locked habit" &&
+          (rawName.indexOf(targetPrefix) !== 0 || (rawNote && rawNote.indexOf(targetPrefix) !== 0))){
+        Promise.all([encryptCoupleText(decName), encryptCoupleText(decNote)]).then(function(enc){
+          sb.from("habits").update({ name: enc[0], note: enc[1] }).eq("id", r.id);
+        });
+      }
+      return { id:r.id, userId:r.user_id, name:decName, note:decNote, sortOrder:r.sort_order, createdDate:r.created_date, archivedAt:r.archived_at||null, coopKey:r.coop_key||null };
+    }));
+
     var reflections = await Promise.all(res[2].data.map(async function(r){
       var rawBody = r.body || "";
       var decBody = await decryptText(rawBody);
@@ -945,8 +1023,10 @@ function fetchSupabaseState(){
       var rawBody = r.body || "";
       var decBody = await decryptText(rawBody);
       if (decBody === null){ e2eeLocked = true; decBody = "[Encrypted — unlock to read]"; }
-      if (e2eeKey && r.scope !== "us" && r.user_id === activeUserId && r.sender_id === activeUserId && rawBody && rawBody.indexOf("enc:v1:") !== 0){
-        encryptText(decBody).then(function(encB){
+      var isCoupleMoment = r.scope === "us" || r.user_id !== r.sender_id;
+      var targetPrefix = (isCoupleMoment && coupleKey) ? "enc:c1:" : "enc:v1:";
+      if (e2eeKey && r.sender_id === activeUserId && decBody !== "[Encrypted — unlock to read]" && rawBody && rawBody.indexOf(targetPrefix) !== 0){
+        (isCoupleMoment ? encryptCoupleText(decBody) : encryptText(decBody)).then(function(encB){
           sb.from("big_moments").update({ body: encB }).eq("id", r.id);
         });
       }
@@ -955,8 +1035,8 @@ function fetchSupabaseState(){
 
     return {
       myProfile: me,
-      partnerProfile: partner ? { id:partner.id, email:partner.email, displayName:partner.display_name, partnerId:partner.partner_id } : null,
-      habits: res[0].data.map(function(r){ return { id:r.id, userId:r.user_id, name:r.name, note:r.note||"", sortOrder:r.sort_order, createdDate:r.created_date, archivedAt:r.archived_at||null, coopKey:r.coop_key||null }; }),
+      partnerProfile: partner,
+      habits: habits,
       entries: res[1].data.map(function(r){ return { habitId:r.habit_id, date:r.date, status:r.status||(r.done?"done":"skip") }; }),
       reflections: reflections,
       moments: moments,
@@ -1543,9 +1623,9 @@ function renderArchived(){
 function renderAll(){
   renderTabs(); renderKudos(); renderPatterns(); renderGrid(); renderOnThisDay(); renderReflection();
   renderJar(); renderStats(); renderEdit(); renderArchived();
-  $("addBlock").hidden = !isViewingSelf();
+  $("addBlock").hidden = !isViewingSelf() || e2eeLocked;
   $("addTitle").textContent = "+ Add a habit";
-  if (isViewingSelf() && habitsOf(viewUserId).length === 0) $("addDetails").open = true;
+  if (isViewingSelf() && !e2eeLocked && habitsOf(viewUserId).length === 0) $("addDetails").open = true;
   $("openExportBtn").hidden = !isViewingSelf();
   $("openShortcutsBtn").hidden = !isViewingSelf();
 }
@@ -1833,8 +1913,9 @@ $("signOutBtn").addEventListener("click", function(){
   if (activeUserId){
     try { localStorage.removeItem(cacheKeyFor(activeUserId)); } catch(e){}
     try { sessionStorage.removeItem("hn_e2ee_jwk_" + activeUserId); } catch(e){}
+    try { sessionStorage.removeItem("hn_ecdh_jwk_" + activeUserId); } catch(e){}
   }
-  e2eeKey = null; e2eeLocked = false; pendingAuthPassword = null;
+  e2eeKey = null; coupleKey = null; ecdhPrivKey = null; e2eeLocked = false; pendingAuthPassword = null;
   sb.auth.signOut().then(showAuthGate);
 });
 sb.auth.onAuthStateChange(function(event, session){
