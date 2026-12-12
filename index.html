@@ -987,10 +987,14 @@ function fetchSupabaseState(){
       var rawName = r.name || "", rawNote = r.note || "";
       var decName = await decryptText(rawName);
       var decNote = await decryptText(rawNote);
-      if (decName === null){ e2eeLocked = true; decName = "🔒 Locked habit"; }
+      var isMine = r.user_id === activeUserId;
+      if (decName === null){
+        if (isMine){ e2eeLocked = true; decName = "🔒 Locked habit"; }
+        else { decName = "⏳ Waiting for partner to sync"; }
+      }
       if (decNote === null){ decNote = ""; }
       var targetPrefix = coupleKey ? "enc:c1:" : "enc:v1:";
-      if (e2eeKey && r.user_id === activeUserId && decName !== "🔒 Locked habit" &&
+      if (e2eeKey && isMine && decName !== "🔒 Locked habit" &&
           (rawName.indexOf(targetPrefix) !== 0 || (rawNote && rawNote.indexOf(targetPrefix) !== 0))){
         Promise.all([encryptCoupleText(decName), encryptCoupleText(decNote)]).then(function(enc){
           sb.from("habits").update({ name: enc[0], note: enc[1] }).eq("id", r.id);
@@ -1022,10 +1026,13 @@ function fetchSupabaseState(){
     var moments = await Promise.all(res[3].data.map(async function(r){
       var rawBody = r.body || "";
       var decBody = await decryptText(rawBody);
-      if (decBody === null){ e2eeLocked = true; decBody = "[Encrypted — unlock to read]"; }
       var isCoupleMoment = r.scope === "us" || r.user_id !== r.sender_id;
+      if (decBody === null){
+        if (!isCoupleMoment && r.user_id === activeUserId){ e2eeLocked = true; decBody = "[Encrypted — unlock to read]"; }
+        else { decBody = "⏳ Waiting for partner to sync"; }
+      }
       var targetPrefix = (isCoupleMoment && coupleKey) ? "enc:c1:" : "enc:v1:";
-      if (e2eeKey && r.sender_id === activeUserId && decBody !== "[Encrypted — unlock to read]" && rawBody && rawBody.indexOf(targetPrefix) !== 0){
+      if (e2eeKey && r.sender_id === activeUserId && decBody !== "[Encrypted — unlock to read]" && decBody !== "⏳ Waiting for partner to sync" && rawBody && rawBody.indexOf(targetPrefix) !== 0){
         (isCoupleMoment ? encryptCoupleText(decBody) : encryptText(decBody)).then(function(encB){
           sb.from("big_moments").update({ body: encB }).eq("id", r.id);
         });
@@ -1839,23 +1846,25 @@ function startRealtime(){
 }
 function stopRealtime(){ if(realtimeChannel){sb.removeChannel(realtimeChannel);realtimeChannel=null;} }
 
+var enteringUid = null;
 async function enterApp(session){
   var uidNow = session && session.user ? session.user.id : null;
-  if (!uidNow) return;
-  if (activeUserId === uidNow) return;
+  if (!uidNow || activeUserId === uidNow || enteringUid === uidNow) return;
+  enteringUid = uidNow;
 
   /* Verify session against server so deleted/stale JWTs never show old cached data */
   try {
     var userCheck = await sb.auth.getUser();
     if (userCheck.error || !userCheck.data || !userCheck.data.user || userCheck.data.user.id !== uidNow){
       try { localStorage.removeItem(cacheKeyFor(uidNow)); localStorage.removeItem(queueKeyFor(uidNow)); } catch(e){}
+      enteringUid = null;
       await sb.auth.signOut();
       showAuthGate();
       return;
     }
   } catch(e){ /* offline — allow cached render below */ }
 
-  activeUserId = uidNow; viewUserId = uidNow;
+  activeUserId = uidNow; viewUserId = uidNow; enteringUid = null;
   state = emptyState();
   editingId = null; confirmingDelete = false; reflectionDrafts = {};
   pickedMomentId = null; confirmingDeleteMomentId = null; showAllChits = false;
@@ -1904,7 +1913,8 @@ $("e2eeUnlockForm").addEventListener("submit", async function(ev){
   await ensureE2eeKey(pass, state.myProfile);
   var loaded = await fetchSupabaseState();
   if (e2eeLocked){
-    e2eeKey = null;
+    e2eeKey = null; coupleKey = null; ecdhPrivKey = null;
+    try { sessionStorage.removeItem("hn_e2ee_jwk_" + activeUserId); sessionStorage.removeItem("hn_ecdh_jwk_" + activeUserId); } catch(e){}
     showMsg("e2eeUnlockErr", "Could not decrypt with that password. Try again.", true);
     return;
   }
