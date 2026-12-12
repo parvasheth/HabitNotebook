@@ -1,0 +1,15 @@
+{
+  "name": "Habit Notebook",
+  "short_name": "Habits",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fbf2dc",
+  "theme_color": "#fbf2dc",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}
