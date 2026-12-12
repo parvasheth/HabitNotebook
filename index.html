@@ -98,6 +98,7 @@
   .grace-strip { display:flex; align-items:center; justify-content:space-between; gap:10px;
                  background:var(--today-bg); border:1.5px dashed var(--coral); border-radius:10px;
                  padding:8px 12px; margin-bottom:12px; font-size:15px; }
+  .grace-strip[hidden] { display:none; }
 
   .weekbar { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:30px 0 12px; }
   .weekbar h2 { font-size:34px; text-align:center; }
@@ -355,9 +356,9 @@
   </div>
 
   <div class="grace-strip no-print" id="sundayGraceStrip" hidden>
-    <span>☀️ <strong>Finish Sunday?</strong> You still have unmarked habits from yesterday.</span>
+    <span>☀️ <strong id="graceTitle">Finish yesterday?</strong> You still have unmarked habits from yesterday.</span>
     <div style="display:flex;gap:6px">
-      <button class="btn btn-sm btn-primary" id="jumpSundayBtn" type="button">Open Sunday</button>
+      <button class="btn btn-sm btn-primary" id="jumpSundayBtn" type="button">Open</button>
       <button class="btn btn-sm" id="dismissSundayBtn" type="button" aria-label="Dismiss">×</button>
     </div>
   </div>
@@ -1324,9 +1325,14 @@ function renderGrid(){
   $("weekTitle").textContent = weekOffset===0 ? "This week" : formatShort(days[0])+" – "+formatShort(days[6]);
   $("nextWeek").disabled = weekOffset >= 0;
 
-  var showSundayStrip = isViewingSelf() && isMorningGrace() && weekdayIndex(TODAY)===0 && weekOffset===0 && !sundayDismissed &&
+  var yName = WEEKDAYS[weekdayIndex(YESTERDAY)];
+  var showGraceStrip = isViewingSelf() && isMorningGrace() && !sundayDismissed &&
     habitsOf(viewUserId).some(function(h){ return isHabitActiveOn(h, YESTERDAY) && !entryOf(h.id, YESTERDAY); });
-  $("sundayGraceStrip").hidden = !showSundayStrip;
+  $("sundayGraceStrip").hidden = !showGraceStrip;
+  if (showGraceStrip){
+    $("graceTitle").textContent = "Finish " + yName + "?";
+    $("jumpSundayBtn").textContent = "Open " + yName;
+  }
 
   var doneTotal=0, possible=0;
   habits.forEach(function(h){ days.forEach(function(d){ if(d<=TODAY&&isHabitActiveOn(h,d)&&!isRest(h.id,d)){ possible++; if(isDone(h.id,d)) doneTotal++; } }); });
@@ -1436,7 +1442,11 @@ function toggleStamp(targetType, targetDate, stamp){
   }
   renderGrid();
 }
-$("jumpSundayBtn").addEventListener("click", function(){ weekOffset=-1; renderGrid(); });
+$("jumpSundayBtn").addEventListener("click", function(){
+  weekOffset = weekdayIndex(TODAY)===0 ? -1 : 0;
+  renderGrid();
+  $("grid").scrollIntoView({ behavior:"smooth", block:"nearest" });
+});
 $("dismissSundayBtn").addEventListener("click", function(){ sundayDismissed=true; try{localStorage.setItem("hn_sunday_dismissed",TODAY);}catch(e){} $("sundayGraceStrip").hidden=true; });
 
 function renderOnThisDay(){
